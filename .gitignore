@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ruff_cache/
+*.egg-info/
+.DS_Store
+
+# Local configuration and secrets
+.env
+profile.json
+*_cookies.json
+*_state.json
+
+# Run state: contains private mailbox metadata, so it must never be published.
+# A private deployment commits it deliberately (`git add -f`, see the scout workflow).
+seen_posts.json
+*.tmp

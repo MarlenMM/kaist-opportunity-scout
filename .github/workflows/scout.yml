@@ -1,0 +1,110 @@
+name: Daily opportunity scout
+
+on:
+  # Uncomment `schedule` in a private deployment to run automatically each morning.
+  # Left commented in the public repository so the Actions tab stays free of daily skipped runs.
+  # schedule:
+  #   # Off-peak minutes avoid top-of-the-hour GitHub cron delays.
+  #   # Primary: 05:17 KST (20:17 UTC)
+  #   - cron: '17 20 * * *'
+  #   # Backup: 06:43 KST (21:43 UTC). Exits immediately if today's primary run already completed.
+  #   - cron: '43 21 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Run the digest, or verify mailbox access without AI/email/state changes
+        type: choice
+        options: [digest, email-preflight]
+        default: digest
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kaist-daily-scout
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    # The run state committed below contains private mailbox metadata. Never run (or commit it)
+    # in a public repository; deploy from a private copy instead.
+    name: Require a private repository
+    runs-on: ubuntu-latest
+    outputs:
+      private: ${{ steps.visibility.outputs.private }}
+    steps:
+      - id: visibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          private="$(gh api "repos/${GITHUB_REPOSITORY}" --jq .private)"
+          echo "private=${private}" >> "$GITHUB_OUTPUT"
+          if [ "${private}" != "true" ]; then
+            echo "::notice::Skipped: the scout commits private run state, so it only runs in a private repository."
+          fi
+
+  scout:
+    needs: guard
+    if: needs.guard.outputs.private == 'true'
+    # ubuntu-latest includes Node.js, which is required when authenticating with KAIKEY_STATE.
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    env:
+      PYTHONUNBUFFERED: '1'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run daily opportunity scout
+        if: inputs.mode != 'email-preflight'
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          KAIKEY_STATE: ${{ secrets.KAIKEY_STATE }}
+          KAIST_COOKIE: ${{ secrets.KAIST_COOKIE }}
+          NEWARA_COOKIE: ${{ secrets.NEWARA_COOKIE }}
+          DOORAY_COOKIE: ${{ secrets.DOORAY_COOKIE }}
+          KAIST_EMAIL_ADDRESS: ${{ secrets.KAIST_EMAIL_ADDRESS }}
+          KAIST_EMAIL_ENABLED: 'true'
+          KAIST_EMAIL_INITIAL_DAYS: '7'
+          SCOUT_STUDENT_PROFILE: ${{ secrets.SCOUT_STUDENT_PROFILE }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          TO_EMAIL: ${{ secrets.TO_EMAIL }}
+          ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
+          SCOUT_RUN_KIND: ${{ github.event_name == 'schedule' && (github.event.schedule == '43 21 * * *' && 'backup' || 'primary') || 'manual' }}
+          SCOUT_RUN_BUDGET_SECONDS: '1500'
+        run: python -m kaist_scout
+
+      - name: Verify KAIST mailbox access
+        if: inputs.mode == 'email-preflight'
+        env:
+          KAIKEY_STATE: ${{ secrets.KAIKEY_STATE }}
+          DOORAY_COOKIE: ${{ secrets.DOORAY_COOKIE }}
+          KAIST_EMAIL_ADDRESS: ${{ secrets.KAIST_EMAIL_ADDRESS }}
+          KAIST_EMAIL_INITIAL_DAYS: '7'
+        run: python -m kaist_scout.preflight
+
+      - name: Commit updated run state
+        if: always() && inputs.mode != 'email-preflight'
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          [ -f seen_posts.json ] || exit 0
+          git add -f seen_posts.json
+          git diff --staged --quiet || (git commit -m "chore: update seen_posts.json [skip ci]" && git pull --rebase origin main && git push)
